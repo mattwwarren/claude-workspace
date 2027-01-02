@@ -465,6 +465,24 @@ its entry commands delegate to one tracked skill and each adapter delivers
 that skill and task context. Keep the manifest checks for remaining callers.
 The result schema, evidence checks and publication paths still apply.
 
+**Prepared REVIEW rounds (RFC 0030 S2).** Claude confirmation and Codex
+review receive one inline procedure from `cw-stage-review/SKILL.md` and
+its `references/posting.md`. cw looks for the directory under the worktree's
+`.claude/skills`, then `~/.claude/skills` (including installer links), then
+the wheel's `cw/data/skills`, then the editable cw checkout's `.claude/skills`.
+Only absence permits moving on. The entry frontmatter requires
+`name: cw-stage-review` and `cw-stage-version: 1`. cw expands the single
+`{{references/posting.md}}` inclusion and binds `{{name}}` slots once as
+literal data. Every shard uses the same verified snapshot. Missing, blank,
+unreadable, invalid or changing assets and missing or unknown slots stop
+the round before launch with `codex_review_unparseable` and the asset cause.
+
+The session returns `SessionRoundDocument`. cw checks the pinned commit
+and reviewer evidence. Only the surrounding stage publishes `AutoDevResult`.
+RFC 0030 R1–R3 own roster and engine migration, fixes and the outer launcher
+switch. M1–M3 own the other stages. RFC 0029 loop policy and the proof gates
+in #4333 and #4608–#4611 remain in force.
+
 The stage contract lives as prose in thirteen command docs: `.claude/commands/auto-dev.md`, the intake, plan, impl, review and finalize docs with their appendices, `prep-pr.md` and `ship-it.md`. Each contract element carries a stable id in a single-line tag, `<!-- el: <scope>.<slug> -->`. The tag is a whole line at column 0, directly above the element's heading or bold-lead, never inside a fence, a table or mid-paragraph. The scope is one of `orch`, `intake`, `plan`, `impl`, `review`, `finalize`, `prep-pr` or `ship-it`, and it names the stage rather than the file.
 
 **Ranges (RFC 0018 A3, #3058).** An element body may be bracketed by `<!-- el-begin: <scope>.<slug> -->`, a whole column-0 line directly above the element's `el:` tag, and `<!-- el-end: <scope>.<slug> -->`, a whole line after a blank line, directly before the next tag (two adjacent ranged elements read `el-end X`, `el-begin Y`, `el: Y`). The begin and end carry the id of the tag between them. The scanner reports `range_unpaired`, `range_nested`, `range_id_mismatch` and `range_in_fence`, and a second range for one id is `tag_duplicate`; an `el-end` line is exempt from the anchor rule. `strip_doc_tags` drops all three strict tag forms. A range makes the body a *neutral block*: `cw.contract_manifest.render_stage_prompt(stage, backend, docs_root=...)` renders a codex plan, impl or finalize prompt from the ranged blocks of `auto-dev-plan.md`, `auto-dev-impl.md`, `auto-dev-finalize.md`, `prep-pr.md` and, when it is tagged, `ship-it.md`, wrapped in a small glue and the sentinel framing imported from the opencode runner. Blocks are verbatim doc text. A body that names Claude-only machinery stays unranged, and `CLAUDE_ONLY_DENYLIST` (14 literal, case-sensitive tokens) is checked at runtime on the whole output; a hit raises `RenderError`. The renderer serves codex only, for `plan`, `impl` and `finalize`. A block is rendered when its id is in the stage's needed set (`needed_element_ids`: the ids of that stage whose codex cell is not `not-applicable`) and its codex cell is not `deferred` to the RFC 0017 ticket (#3216); flipping that cell later renders the block with no doc change. Three goldens, `tests/fixtures/contract_render/<stage>-codex.txt`, pin the renders. After an intended change to a ranged block, regenerate them with `CW_UPDATE_GOLDEN=1 uv run pytest tests/test_contract_render.py`. `docs_root` is the repo-tracked `.claude/commands` copy, never `~/.claude/commands`.
@@ -1667,7 +1685,8 @@ and `args_line`.
   the unedited args line and, on a delta round, the delta
   instructions. cw supplies a fresh mode-0700 directory via `--add-dir` and
   TMPDIR/TMP/TEMP for this turn, removes it on exit and blocks before launch
-  with `engine_turn_failed: engine_scratch_unavailable` if allocation fails.
+  with `engine_turn_failed: engine_scratch_unavailable` if allocation or
+  writing the output schema fails.
   Inline callers create and clean the same private directory themselves.
   After the skill returns, the session runs `cw review engine preview` once.
   A rejected preview withholds publication. Otherwise the session posts the
@@ -1678,6 +1697,9 @@ and `args_line`.
   grant authority. Partial or failed delivery alone never blocks the round.
   cw repeats validation against the original round input and requires the
   reported SHA and digest to match the full typed summary before synthesis.
+  If Git cannot verify the head or tree, the round blocks with
+  `engine_turn_failed: check_unverifiable`. Dispatch still records reported
+  comment IDs so later ticket reads treat those comments as nonbinding.
   The session uses `--output-schema` and `-o` in the private directory with
   `--json`, `--ephemeral` and the configured model and effort, if any.
   The developer's codex configuration governs the turn. The turn is
@@ -1747,7 +1769,7 @@ the strings echoes finding text.
 | `engine_unresolvable` | `materialize`, and `converge config` through `engine_error` | `engine_unresolvable: <skill> (<cause>)`, cause one of `skill_not_found`, `skill_unreadable`, `materialize_failed`, `default_branch_unresolved` |
 | `engine_role_failed` | codex lane only (#3216): a role turn failed, so the aggregation turn is skipped | `engine_role_failed: <role> (<reason>)`, reason one of `codex_timeout`, `codex_error`, `codex_review_unparseable`, `budget_exhausted`, `failed_document`, `unreviewed_shard` |
 | `engine_aggregation_failed` | codex lane only (#3216): the aggregation turn produced no valid output | `engine_aggregation_failed: <reason>`, reason one of `codex_timeout`, `codex_error`, `codex_model_capacity`, `codex_usage_limit`, `codex_input_too_large`, `missing_output`, `empty_output`, `invalid_json`, `schema_mismatch` |
-| `engine_turn_failed` | codex lane only (#4332): the session failed or its report could not be bound to the validated summary | `engine_turn_failed: <reason>`, reason one of `codex_timeout`, `codex_model_capacity`, `codex_input_too_large`, `codex_error`, `engine_scratch_unavailable`, `codex_review_unparseable` |
+| `engine_turn_failed` | codex lane only (#4332): the session failed or its report could not be bound to the validated summary | `engine_turn_failed: <reason>`, reason one of `codex_timeout`, `codex_model_capacity`, `codex_input_too_large`, `codex_error`, `engine_scratch_unavailable`, `check_unverifiable`, `codex_review_unparseable` |
 | `engine_completion_check_failed` | codex lane only (#3885): the manifest's `completion_check` failed, timed out, or produced no valid result, after the role turns and before the aggregation turn | `engine_completion_check_failed: <reason>`, reason one of `checker_missing`, `checker_not_executable`, `checker_launch_failed`, `checker_exit_nonzero`, `checker_timeout`, `extract_failed`, `result_missing`, `result_invalid`, `status_failed`, `worktree_mutated`, `head_moved`, `check_unverifiable` |
 
 On the codex lane every failure above is `blocker.reason: "agent_block"` and

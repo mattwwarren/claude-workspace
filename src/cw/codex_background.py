@@ -1,25 +1,12 @@
 """Background execution of ``CodexExecutor``'s blocking review (GitHub #1727).
 
-``CodexExecutor.spawn()`` used to run the whole review — per-role ``codex exec``
-subprocesses plus the bounded fix loop, up to the full REVIEW budget — inside
-the shared ``dispatch_tick`` call stack, so one client's review stalled the
-dispatch loop for every client. This module owns the unit of work that was
-moved off that stack (:func:`_run_codex_review_and_complete`, the old Step
-3/4/4b/5) plus the daemon thread it runs on.
+Run the review and fix loop on a daemon thread so one client's REVIEW
+budget cannot stall ``dispatch_tick`` for every client. On shutdown,
+``run_dispatch_loop`` calls :func:`join_outstanding_codex_threads` to give
+nearly finished reviews time to complete.
 
-Threading precedent: ``cw.notify.fire_push_notification`` already fires a
-``threading.Thread(daemon=True)`` for the same reason (do not make the caller
-wait). This is the second such occurrence in the codebase and deliberately
-carries no new abstraction — no thread pool, no executor service. A *third*
-occurrence is the trigger to stop and write an ADR for a shared background-work
-primitive rather than growing a third bespoke launcher.
-
-This module also owns the registry of still-running review threads that
-``run_dispatch_loop``'s shutdown path drains via
-:func:`join_outstanding_codex_threads`, so a deploy/restart/``--once`` exit
-gets a short, bounded chance to let an almost-done review finish rather than
-vanishing mid-``git commit``. Threads still alive at that deadline are
-``cw.reconcile.codex_boot``'s problem on the next boot, not the join's.
+This follows ``cw.notify.fire_push_notification``. A third daemon launcher
+should trigger an ADR for a shared background-work primitive.
 """
 
 from __future__ import annotations
@@ -34,6 +21,7 @@ from typing import TYPE_CHECKING
 
 from cw._git import capture_head_sha
 from cw.auto_dev_result import AutoDevResult
+from cw.auto_dev_result.schema._vocab import AGENT_BLOCK_BLOCKER_REASON
 from cw.claude_review import RealClaudeRunner
 from cw.codex_background_session import (
     active_session,
@@ -70,7 +58,6 @@ from cw.codex_review import (
     render_verdict_comment,
 )
 from cw.codex_review._engine_start import engine_round_spec
-from cw.codex_review._session_prompt import confirmation_session
 from cw.codex_review_persist import (
     _persist_review_verdict,
     _persist_structured_review_verdict,
@@ -95,6 +82,7 @@ from cw.codex_stage_facts import stamp_stage_facts
 from cw.codex_usage import NO_USAGE, UsageAccumulator
 from cw.config import load_effective_config
 from cw.events import record_event as _record_orchestrator_event
+from cw.exceptions import CwError
 from cw.models import OrchestratorEventType, resolve_base_branch
 from cw.stage_verification.push import push_and_verify_head, remote_branch_tip
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT, context_for_client
@@ -127,16 +115,8 @@ __all__ = [
 
 _log = logging.getLogger(__name__)
 
-# Shared budget for draining outstanding review threads on a graceful exit.
-#
-# Why 10s: long enough for a thread that has already finished its codex
-# subprocesses and its git work and is only doing fast cleanup (the door write,
-# the GitHub verdict comment, the SESSION_COMPLETED event) to land. Far too
-# short to "wait out" a review still mid-subprocess, which can run to the full
-# REVIEW budget — so a thread still alive at this deadline is, by construction,
-# nowhere near done, and waiting longer would only delay the deploy/restart this
-# join exists to unblock. That thread is cw.reconcile.codex_boot's problem on
-# the next process start.
+# Ten seconds lets threads finish persisting results and posting verdicts.
+# cw.reconcile.codex_boot handles reviews still running at the deadline.
 _CODEX_BACKGROUND_JOIN_TIMEOUT_SECONDS: float = 10.0
 
 # Review threads are appended before Thread.start(), newest last.
@@ -342,23 +322,18 @@ class _ConfirmLoop:
         )
         if recorder is not None:
             self.tokens.extend(recorder.tokens)
-        # The snapshot subprocess can't see the engine's unpublished claims.
-        with confirmation_session(
-            active_session(self.session_round, self.engine),
-            engine_configured=self.engine is not None,
-        ) as session:
-            return apply_clean_confirm(
-                task=self.task,
-                worktree=self.worktree,
-                client=self.client,
-                sid=self.sid,
-                runner=runner,
-                deadline=self.deadline,
-                result=result,
-                verdict=verdict,
-                snapshots=self.snapshots,
-                session_round=session,
-            )
+        return apply_clean_confirm(
+            task=self.task,
+            worktree=self.worktree,
+            client=self.client,
+            sid=self.sid,
+            runner=runner,
+            deadline=self.deadline,
+            result=result,
+            verdict=verdict,
+            snapshots=self.snapshots,
+            session_round=active_session(self.session_round, self.engine),
+        )
 
     def reentry(self, gated: CleanConfirmOutcome) -> ConfirmFeedback | None:
         """The Claude feedback to re-enter the loop with after *gated*, if any."""
@@ -464,9 +439,9 @@ def _review_and_confirm(
     (#2807, :func:`_loop_with_feedback`) unless ``review.confirm_reentry`` is
     off.
 
-    Unless its lane is per-role or runs an engine, every round is one session, the
-    loop's on codex (#4603) and the confirm's on Claude (#4702): the session posts
-    its findings, *posts* collects the comment ids, and cw posts no verdict.
+    A repository skill without a manifest and a built-in one-turn lane own
+    their posts through confirmation. Manifest roles and built-in per-role
+    reviews use daemon delivery.
     """
     config = load_effective_config()
     fix_loop_enabled = _resolve_codex_fix_loop_enabled(client, task, config)
@@ -714,28 +689,51 @@ def _run_codex_review_and_complete(
         )
         # Step 3: review pass + bounded fix loop (#1392), then the clean-mode
         # confirm gate (#2791).
-        outcome = _review_and_confirm(
-            runner=runner,
-            task=task,
-            worktree=worktree,
-            client=client,
-            wall_clock_budget_seconds=wall_clock_budget_seconds,
-            deadline=deadline,
-            sid=sid,
-            config_model=config_model,
-            config_reasoning_effort=config_reasoning_effort,
-            posts=posts,
-        )
+        try:
+            outcome = _review_and_confirm(
+                runner=runner,
+                task=task,
+                worktree=worktree,
+                client=client,
+                wall_clock_budget_seconds=wall_clock_budget_seconds,
+                deadline=deadline,
+                sid=sid,
+                config_model=config_model,
+                config_reasoning_effort=config_reasoning_effort,
+                posts=posts,
+            )
 
-        # #3056: stamp plan_source, fork_point_sha and the fix-loop commits
-        # once, here, so FINALIZE reads real values; no lock is held yet.
-        result = stamp_stage_facts(
-            posts.stamp(outcome.result),
-            task=task,
-            worktree=worktree,
-            base_branch=resolve_base_branch(client, task),
-            session_id=sid,
-        )
+            # #3056: stamp plan_source, fork_point_sha and the fix-loop commits
+            # once, here, so FINALIZE reads real values; no lock is held yet.
+            result = stamp_stage_facts(
+                posts.stamp(outcome.result),
+                task=task,
+                worktree=worktree,
+                base_branch=resolve_base_branch(client, task),
+                session_id=sid,
+            )
+        except (
+            OSError,
+            subprocess.SubprocessError,
+            UnicodeDecodeError,
+            CwError,
+        ) as exc:
+            if client.review.engine is None or not posts.ids:
+                raise
+            # A later I/O error (e.g. reading the branch during synthesis)
+            # must not detach the row before dispatch can store the claims.
+            _log.exception("engine review failed after posting session=%s", sid)
+            blocked = make_codex_blocked(
+                ticket_id=task.ticket_id,
+                worktree=worktree,
+                reason=AGENT_BLOCK_BLOCKER_REASON,
+                details=f"Engine review failed after posting ({type(exc).__name__})",
+                retry_eligible=False,
+            )
+            outcome = ReviewOutcome(
+                blocked, None, False, CODEX_REVIEWER_LABEL, cw_posts=False
+            )
+            result = posts.stamp(blocked)
 
         # Step 4: persist result under sessions_lock.
         # #3063: usage is snapshotted before the door's lock; the unavailable

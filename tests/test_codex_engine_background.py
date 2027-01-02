@@ -21,7 +21,6 @@ from unittest.mock import patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
-from cw.blocked_result import UNEXPECTED_ERROR
 from cw.claude_review import ClaudeRunResult
 from cw.claude_review._runner import FakeClaudeRunner, RealClaudeRunner
 from cw.codex_background import _review_and_confirm, _run_codex_review_and_complete
@@ -31,7 +30,9 @@ from cw.codex_runner import CodexRunResult
 from cw.codex_usage import UsageAccumulator
 from cw.config import get_client, load_state, save_state
 from cw.dev_queue import load_dev_queue
+from cw.dispatch.loop import consume_completed_sessions
 from cw.events import read_events
+from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.gh.issues import RESOLUTIONS_MARKER
 from cw.models import (
     ClientConfig,
@@ -39,6 +40,7 @@ from cw.models import (
     LaneConfig,
     OrchestratorConfig,
     OrchestratorEventType,
+    QueueItemStatus,
     Stage,
     TicketTask,
 )
@@ -352,9 +354,11 @@ def _snapshots(prompt: str) -> tuple[list[str], list[str]]:
     return shlex.split(initial), shlex.split(after)
 
 
-def _submit(args: list[str], claimed: list[str]) -> None:
-    """Only the unclaimed control may bind before publication of the run's IDs."""
-    assert not claimed_ids(load_dev_queue().tasks[0])
+def _submit(args: list[str], claimed: list[str], *, published: bool = False) -> None:
+    """Only the unclaimed control may bind, before and after dispatch."""
+    assert claimed_ids(load_dev_queue().tasks[0]) == (
+        set(claimed) if published else set()
+    )
     body = (
         RESOLUTIONS_MARKER
         + "\n## Pre-flight Resolutions (operator)\n\n1. Do not touch the "
@@ -550,10 +554,12 @@ class _Skill:
             {
                 "reviewed_sha": repo.head if case != "wrong" else "b" * 40,
                 "ticket_read_error": None,
-                "summary_sha256": self.digests[-1],
+                "summary_sha256": "invalid"
+                if case == "git-recovered"
+                else self.digests[-1],
                 "posted_comment_ids": ids,
                 "post_failure_reason": "delivery failed"
-                if case in ("failed", "partial", "git", "timeout")
+                if case in ("failed", "partial", "git-recovered", "timeout")
                 else None,
             }
         )
@@ -634,9 +640,7 @@ def _background(
     result = AutoDevResult.model_validate(persisted.last_result)
     assert claimed_ids(task) == set(result.posted_comment_ids).intersection(skill.ids)
     events = [e.type for e in read_events()]
-    assert events.count(OrchestratorEventType.SESSION_COMPLETED) == (
-        0 if skill.case == "git" else 1
-    )
+    assert events.count(OrchestratorEventType.SESSION_COMPLETED) == 1
     assert OrchestratorEventType.TICKET_SNAPSHOT_RECORDED in events
     assert OrchestratorEventType.REVIEW_VERDICT_COMMENT_SKIPPED not in events
     assert not any(e.value.startswith("outbox.") for e in events)
@@ -766,22 +770,78 @@ def test_failed_turn_preserves_delivery(
         assert snapshot.body == "Pending submission"
 
 
-@pytest.mark.parametrize("error", [OSError(), subprocess.CalledProcessError(1, "git")])
-def test_git_error_after_delivery(skill_repo: EngineRepo, error: Exception) -> None:
+def _assert_dispatched_claim(repo: EngineRepo) -> None:
+    """The next session reads a fresh ticket without any --posted-id flags."""
+    (before,) = load_dev_queue().tasks
+    assert before.status == QueueItemStatus.RUNNING
+    assert not claimed_ids(before)
+    assert consume_completed_sessions() == 1
+    (after,) = load_dev_queue().tasks
+    assert after.stage == Stage.REVIEW
+    assert after.status == QueueItemStatus.BLOCKED_ON_USER
+    (claim,) = after.posted_comments
+    assert claim.session_id == before.session_id
+    assert claim.stage == Stage.REVIEW
+    _submit(
+        ["ticket", "snapshot", repo.ticket, "-c", repo.client, "--json"],
+        ["post-1"],
+        published=True,
+    )
+    assert not entries_for(repo.client, ticket=repo.ticket)
+
+
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        ("partial", OSError()),
+        ("partial", subprocess.CalledProcessError(1, "git")),
+        ("git-recovered", subprocess.CalledProcessError(1, "git")),
+    ],
+)
+def test_git_error_after_delivery(
+    skill_repo: EngineRepo, case: str, error: Exception
+) -> None:
     with (
         patch(
             "cw.codex_review._engine_round.engine_precheck", side_effect=error
         ) as git,
         patch("cw.codex_review._engine_round._synthesize") as synthesize,
     ):
-        result = _background(_Skill(skill_repo, "git"), confirm=True)
+        result = _background(_Skill(skill_repo, case), confirm=True)
     git.assert_called_once_with(skill_repo.worktree, skill_repo.head)
     synthesize.assert_not_called()
     assert result.status == "blocked"
     assert result.blocker is not None
-    assert result.blocker.reason == UNEXPECTED_ERROR
+    assert result.blocker.reason == "agent_block"
+    assert not result.blocker.retry_eligible
+    assert "engine_turn_failed: check_unverifiable" in result.blocker.details
+    assert "Git" in result.blocker.details
+    assert type(error).__name__ in result.blocker.details
     assert result.posted_comment_ids == ["post-1"]
     assert result.post_failure_reason == "delivery failed"
+    assert not (skill_repo.worktree / REVIEW_VERDICT_JSON_RELATIVE_PATH).exists()
+    (session,) = load_state().sessions
+    streams = diagnostics_bundle_dir(session.id).glob("engine-turn-*-stream.jsonl")
+    (stream,) = streams
+    assert stream.name.startswith("engine-turn-runtime_error-")
+    assert load_ledger(skill_repo.worktree / LEDGER_RELATIVE_PATH) is None
+    _assert_dispatched_claim(skill_repo)
+
+
+def test_git_error_during_synthesis_keeps_claim(skill_repo: EngineRepo) -> None:
+    with patch(
+        "cw.codex_review._verdict._synthesis.git_output",
+        side_effect=subprocess.CalledProcessError(1, "git"),
+    ) as git:
+        result = _background(_Skill(skill_repo, "partial"), confirm=True)
+    git.assert_called_once()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "agent_block"
+    assert "CalledProcessError" in result.blocker.details
+    assert result.posted_comment_ids == ["post-1"]
+    assert result.post_failure_reason == "delivery failed"
+    _assert_dispatched_claim(skill_repo)
 
 
 @pytest.mark.parametrize(

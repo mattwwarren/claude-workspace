@@ -29,6 +29,7 @@ ENGINE_SKILL_SUBDIR: Final = "skill"
 
 #: Prefix of the one-line args block ``materialize`` prints for the engine.
 ENGINE_ARGS_PREFIX: Final = "cw-engine:"
+ENGINE_SCRATCH_UNAVAILABLE: Final = "engine_scratch_unavailable"
 
 #: Read-only preamble the engine skill receives verbatim. The prose in
 #: ``auto-dev-review.md`` Step 3a.5 quotes it, and a test pins the two equal.
@@ -40,7 +41,7 @@ ENGINE_PREAMBLE: Final = (
     "checkout and Git metadata for temporary evidence. Use the "
     "supplied scratch directory or create one if none was supplied. "
     "Clean up after the round. If unavailable, stop with "
-    "engine_scratch_unavailable. "
+    f"{ENGINE_SCRATCH_UNAVAILABLE}. "
     "Do not ask questions; report what you could not verify as "
     "coverage PARTIAL or FAILED."
 )

@@ -1,4 +1,4 @@
-"""The prompt and role files of a one-turn codex review round (#4603).
+"""The prompt and role files of a one-session review round (#4603).
 
 The built-in session spawns one reviewer subagent per role file, so the prompt
 itself stays short: each role's full prompt (agent specification, diff, settled
@@ -9,10 +9,9 @@ them, so the read-only guard does not list them as authoritative.
 
 from __future__ import annotations
 
+import re
 import shlex
 import shutil
-from contextlib import contextmanager
-from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -22,27 +21,12 @@ from cw.review_engine.constants import role_slug
 from cw.stage_preamble import CODEX_SESSION_POSTS_RULE
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
-    from cw.codex_review._session_round import SessionRound
+    from cw.stage_skill import ReviewSkill
 
 ROLE_PROMPT_DIR: Final = Path(".cw") / "review-roles"
 FINDINGS_PATH: Final = Path(".cw") / "review-findings.json"
-_CONFIRM_SESSION: ContextVar[SessionRound | None] = ContextVar(
-    "confirm_session", default=None
-)
-
-
-@contextmanager
-def confirmation_session(
-    session: SessionRound | None, *, engine_configured: bool
-) -> Iterator[SessionRound | None]:
-    """Render confirmation from the same live post log that receives its answer."""
-    token = _CONFIRM_SESSION.set(session if engine_configured else None)
-    try:
-        yield session
-    finally:
-        _CONFIRM_SESSION.reset(token)
 
 
 def write_role_prompts(
@@ -76,17 +60,10 @@ def _with_claims(text: str, posted: Sequence[str]) -> str:
     return f"{before}{command}{flags} {after}"
 
 
-def _ticket_step(ticket_id: str, client_name: str, *, posted: Sequence[str]) -> str:
-    snapshot = TICKET_SNAPSHOT_STEP.replace("<ticket>", ticket_id).replace(
-        "<client>", client_name
-    )
-    return (
-        "## Ticket\n\n"
-        "Read the ticket body and comments yourself, with exactly the read that the "
-        '"Bindings" section at the end of this prompt names. '
-        f"Then {_with_claims(snapshot, posted)}Only what that report marks binding "
-        "binds; every other comment is context."
-    )
+def _snapshot_step(ticket_id: str, client_name: str, posted: Sequence[str]) -> str:
+    names = {"<ticket>": ticket_id, "<client>": client_name}
+    snapshot = re.sub(r"<ticket>|<client>", lambda m: names[m[0]], TICKET_SNAPSHOT_STEP)
+    return _with_claims(snapshot, posted)
 
 
 def render_engine_prompt(
@@ -121,7 +98,12 @@ def render_engine_prompt(
             f"You run one REVIEW round of ticket `{ticket_id}`. Keep the "
             "checkout read-only.\n"
             f"reviewed_sha: {reviewed_sha}",
-            _ticket_step(ticket_id, client_name, posted=posted),
+            "## Ticket\n\n"
+            "Read the ticket body and comments yourself, with exactly the read "
+            'that the "Bindings" section at the end of this prompt names. '
+            f"Then {_snapshot_step(ticket_id, client_name, posted)}"
+            "Only what that report marks binding binds. "
+            "Every other comment is context.",
             "If the live read fails, go directly to Answer. Skip the skill and "
             "preview, post nothing and name the tool and error in "
             "`ticket_read_error`. Use this answer even "
@@ -157,55 +139,9 @@ def render_engine_prompt(
     )
 
 
-def _reviewers_step(role_files: Mapping[str, str]) -> str:
-    lines = "\n".join(f"- {role}: {path}" for role, path in role_files.items())
-    return (
-        "## Reviewers\n\n"
-        "Spawn one reviewer subagent for each line below, all of them. Each line is "
-        "the reviewer's name and the file with its instructions:\n\n"
-        f"{lines}\n\n"
-        "Tell each subagent to read its whole file, in parts if a tool truncates it, "
-        "and to follow it. One that cannot read all of its file says so with status "
-        "`degraded`, or `failed` when it could not read the file at all. Also give it "
-        "the ticket title, the ticket body and the binding resolutions, and nothing "
-        "else.\n\n"
-        "Put each document a subagent returns into `documents` unchanged, with "
-        "`reviewer_role` exactly the name on its line. Never add, drop, merge or "
-        "re-grade a finding. For a reviewer that returned nothing, add a document with "
-        "status `failed`, no findings and the reason as its `detail`."
-    )
-
-
-def _posting_step(
-    ticket_id: str,
-    client_name: str,
-    reviewed_sha: str,
-    *,
-    github: bool,
-    shard: str,
-    reviewer_label: str,
-    posted: Sequence[str],
-) -> str:
-    commands = post_commands(ticket_id, client_name, github=github)
-    return (
-        "## Posting\n\n"
-        "When every reviewer has returned, post one comment, also when there are no "
-        "findings. Write its text to the temporary file below, never to a file in the "
-        "worktree:\n\n"
-        '```bash\nbody="$(mktemp)"\n```\n\n'
-        "It starts with these lines:\n\n"
-        f"```\n## {reviewer_label} reviewer findings\n\n"
-        "Reviewer findings before cw's ledger; not this round's verdict.\n\n"
-        f"Reviewed commit: {reviewed_sha}{shard}\n```\n\n"
-        "Then, for each reviewer, its status and its findings: severity, file:line, "
-        "summary and consequence.\n\n"
-        f"{CODEX_SESSION_POSTS_RULE}\n\n"
-        f"{_with_claims(commands, posted)}"
-    )
-
-
 def render_session_prompt(
     *,
+    skill: ReviewSkill,
     ticket_id: str,
     client_name: str,
     reviewed_sha: str,
@@ -215,6 +151,7 @@ def render_session_prompt(
     shard: int,
     shard_count: int,
     reviewer_label: str,
+    posted: Sequence[str] = (),
 ) -> str:
     """The stdin prompt of one review turn; *shard* is 1-based.
 
@@ -222,32 +159,17 @@ def render_session_prompt(
     *reviewer_label* (``Codex``, ``Claude``) titles the findings comment.
     """
     label = f", shard {shard}/{shard_count}" if shard_count > 1 else ""
-    session = _CONFIRM_SESSION.get()
-    posted = session.posts.ids if session else ()
-    return "\n\n".join(
-        [
-            f"You run one code review round of ticket `{ticket_id}`. Reviewer "
-            "subagents review; you do not. Change no file in the worktree.",
-            f"reviewed_sha: {reviewed_sha}",
-            _ticket_step(ticket_id, client_name, posted=posted) + "\n\n"
-            "If you cannot read the ticket, spawn no reviewer and post nothing: answer "
-            "with an empty `documents` list and a `ticket_read_error` that "
-            "names the tool that failed and its error. Where the Bindings section "
-            "says to emit a blocked status for a read, do this instead.",
-            _reviewers_step(role_files),
-            _posting_step(
-                ticket_id,
-                client_name,
-                reviewed_sha,
-                github=github,
-                shard=label,
-                reviewer_label=reviewer_label,
-                posted=posted,
-            ),
-            "## Answer\n\n"
-            "Answer with one JSON object of the provided schema: `reviewed_sha` "
-            "exactly as given above, `documents`, `ticket_read_error` (null when you "
-            "read the ticket), `posted_comment_ids` and `post_failure_reason`.",
-            bindings_block,
-        ]
+    return skill.bind(
+        ticket_id=ticket_id,
+        client_name=client_name,
+        reviewed_sha=reviewed_sha,
+        snapshot=_snapshot_step(ticket_id, client_name, posted),
+        role_files="\n".join(f"- {role}: {path}" for role, path in role_files.items()),
+        reviewer_label=reviewer_label,
+        shard=label,
+        posts_rule=CODEX_SESSION_POSTS_RULE,
+        post_commands=_with_claims(
+            post_commands(ticket_id, client_name, github=github), posted
+        ),
+        bindings=bindings_block,
     )

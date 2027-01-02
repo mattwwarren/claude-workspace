@@ -37,6 +37,7 @@ from cw.plan_review._post_report import PostReportFields
 from cw.read_only_guard import ENGINE_TURN_ROLE
 from cw.review_engine.constants import (
     ENGINE_PREAMBLE,
+    ENGINE_SCRATCH_UNAVAILABLE,
     ENGINE_SKILL_INSTRUCTION,
     FRICTION,
     EngineRoundFailure,
@@ -124,7 +125,7 @@ def run_codex_engine_turn(
     """
     scratch = _private_scratch(worktree)
     if scratch is None:
-        return _turn_failure("engine_scratch_unavailable")
+        return _turn_failure(ENGINE_SCRATCH_UNAVAILABLE)
     invocation = (
         f"{ENGINE_PREAMBLE}\n\n"
         f"{ENGINE_SKILL_INSTRUCTION.format(skill_md=skill_md)}\n\n"
@@ -153,7 +154,7 @@ def run_codex_engine_turn(
         try:
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
         except OSError:
-            return _turn_failure("engine_scratch_unavailable")
+            return _turn_failure(ENGINE_SCRATCH_UNAVAILABLE)
         argv = build_codex_exec_argv(
             model=model,
             reasoning_effort=reasoning_effort,

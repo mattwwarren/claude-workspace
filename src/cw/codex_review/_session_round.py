@@ -69,6 +69,7 @@ from cw.review_findings import (
     _best_effort_discarded_tally,
     parse_reviewer_document,
 )
+from cw.stage_skill import ReviewSkill, StageSkillError, load_review_skill
 from cw.ticket_snapshot import ingest_pending, is_github, refreshed_since
 
 if TYPE_CHECKING:
@@ -473,6 +474,7 @@ def _log_turn(
 
 def _run_turn(
     turns: _Turns,
+    skill: ReviewSkill,
     prompts_by_role: Mapping[str, str],
     *,
     shard: int,
@@ -486,6 +488,7 @@ def _run_turn(
     client, ticket_id = turns.spec.client, turns.spec.task.ticket_id
     role_files = write_role_prompts(turns.worktree, prompts_by_role)
     prompt = render_session_prompt(
+        skill=skill,
         ticket_id=ticket_id,
         client_name=client.name,
         reviewed_sha=turns.prepared.reviewed_sha,
@@ -596,6 +599,7 @@ def run_session_round(
     deadline = _role_deadline(wall_clock_budget_seconds)
     round_start, launched = datetime.now(UTC), False
     results: list[_ShardResult] = []
+    skill = None
     for shard, prompts_by_role in enumerate(prompt_sets, start=1):
         (worktree / FINDINGS_PATH).unlink(missing_ok=True)
         budget = _role_budget(deadline)
@@ -611,13 +615,25 @@ def run_session_round(
                 failures=_fail_all(prepared.roles, CODEX_BUDGET_EXHAUSTED, "")
             )
         else:
-            outcome, ran = _run_turn(
-                turns,
-                prompts_by_role,
-                shard=shard,
-                timeout_seconds=budget.timeout_seconds,
-            )
-            launched = launched or ran
+            try:
+                if skill is None:
+                    skill = load_review_skill(worktree)
+            except StageSkillError as exc:
+                outcome = _Outcome(
+                    failures=_fail_all(
+                        prepared.roles, CODEX_REVIEW_UNPARSEABLE, str(exc)
+                    ),
+                    stop=True,
+                )
+            else:
+                outcome, ran = _run_turn(
+                    turns,
+                    skill,
+                    prompts_by_role,
+                    shard=shard,
+                    timeout_seconds=budget.timeout_seconds,
+                )
+                launched = launched or ran
         results.append(
             _ShardResult(outcome.docs, outcome.failures, {}, outcome.rejected)
         )

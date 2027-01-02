@@ -8,7 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Codex REVIEW now reads the ticket and posts the validated engine verdict in the same session when the repository skill has no manifest. Full and delta rounds use no ticket courier or verdict outbox. A failed read blocks review. A failed post is reported without rerunning the review (#4712).
+- Codex REVIEW now reads the ticket and posts the validated engine verdict in the same session when the repository skill has no manifest. Full and delta rounds use no ticket courier or verdict outbox. A failed read blocks review. A failed post is reported without rerunning the review. Reported comment IDs remain nonbinding even if Git verification fails after posting (#4712).
+
+### Changed
+
+- **Claude confirmation and Codex review now share the `cw-stage-review` skill for single-session REVIEW rounds.** cw looks first in the worktree's `.claude/skills`, then in `~/.claude/skills`, then in the cw package or editable checkout. The first directory it finds must contain valid copies of both `SKILL.md` and `references/posting.md`. If the skill is missing or either file is missing or invalid, cw stops before launch and reports the cause with `codex_review_unparseable` (#4718).
 
 ## [1.141.0] - 2026-12-31
 

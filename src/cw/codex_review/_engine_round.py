@@ -21,6 +21,7 @@ to the fix loop's ``review_pass`` wrapper, which owns that park.
 from __future__ import annotations
 
 import logging
+import subprocess
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -73,6 +74,7 @@ from cw.review_convergence import resolve_loop_diff_base
 from cw.review_engine.constants import (
     CAUSE_DEFAULT_BRANCH_UNRESOLVED,
     CAUSE_MATERIALIZE_FAILED,
+    COMPLETION_REASON_CHECK_UNVERIFIABLE,
     ENGINE_MANIFEST_FILENAME,
     ENGINE_ROLE_PREAMBLE,
     FRICTION,
@@ -728,7 +730,19 @@ def _run_one_turn(
             ticket_id=inputs.task.ticket_id,
             allow_fetch=True,
         )
-    checked = refused or _check_session(spec, inputs, cycle, loaded, failure, report)
+    try:
+        checked = refused or _check_session(
+            spec, inputs, cycle, loaded, failure, report
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+        # Git can fail after the session posts. Keep the stream and let
+        # dispatch store the reported IDs with the blocked result.
+        category = "runtime_error"
+        fault = _turn_failure(
+            COMPLETION_REASON_CHECK_UNVERIFIABLE,
+            _clean(f"Git or summary verification failed: {type(exc).__name__} {exc}"),
+        )
+        checked = _agent_block(inputs, cycle, fault.reason, fault.detail)
     # Only accepted evidence makes silence a delivery failure.
     if (
         isinstance(checked, ValidatedSummary)

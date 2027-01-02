@@ -208,6 +208,26 @@ class TestOneTurnRound:
         )
         assert not runner.calls
 
+    def test_schema_write_failure_cleans_up_without_launch(
+        self, skill_repo: EngineRepo, tmp_path: Path
+    ) -> None:
+        import tempfile
+
+        scratch = tempfile.TemporaryDirectory(dir=tmp_path)
+        directory = Path(scratch.name)
+        (directory / "schema.json").mkdir()
+        runner = _runner(_turn(skill_repo))
+        with patch(
+            "cw.codex_review._engine_turn._private_scratch", return_value=scratch
+        ):
+            outcome = run_pass(skill_repo, runner)
+        assert (
+            blocked_details(outcome, retry=False)
+            == "engine_turn_failed: engine_scratch_unavailable"
+        )
+        assert not directory.exists()
+        assert not runner.calls
+
     def test_one_turn_validates_the_summary_the_skill_wrote(
         self, skill_repo: EngineRepo
     ) -> None:

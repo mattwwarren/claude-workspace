@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-import cw
 from cw.codex_plan._result import PlanTurnDocument
 from cw.codex_plan._tracker import is_pipeline_written
 from cw.codex_post_commands import post_commands
@@ -45,6 +44,7 @@ from cw.models import CODEX_BACKEND
 from cw.openai_strict_schema import to_openai_strict_schema
 from cw.plan_review import decision_item_id
 from cw.posted_comments import CLAIMED_COMMENT_LABEL, HELD_COMMENT_LABEL
+from cw.skills_bundle import checkout_root
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -168,9 +168,8 @@ def _packaged_commands_dir(docs: tuple[str, ...] = PLAN_DOCS) -> Path | None:
 
 def _checkout_commands_dir(docs: tuple[str, ...] = PLAN_DOCS) -> Path | None:
     """The cw source checkout's ``.claude/commands`` when it holds every doc."""
-    package_dir = Path(cw.__file__).resolve().parent
-    root = package_dir.parent.parent
-    if package_dir != root / "src" / "cw" or not (root / "pyproject.toml").is_file():
+    root = checkout_root()
+    if root is None:
         return None
     commands = root / ".claude" / "commands"
     return commands if _has_plan_docs(commands, docs) else None

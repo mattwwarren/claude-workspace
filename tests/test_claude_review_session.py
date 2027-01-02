@@ -41,9 +41,13 @@ from tests._claude_review_helpers import (
 from tests._codex_review_helpers import _finding_payload, _task, exclude_cw_dir
 from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.session_round import (
+    POSTING,
+    SKILL,
     SessionClaudeRunner,
     prompt_roles,
     prompt_sha,
+    put_skill,
+    replace_during_read,
     session_doc,
     turn_output,
 )
@@ -136,6 +140,47 @@ def _bundles() -> list[str]:
 
 def _stray(worktree: Path) -> None:
     (worktree / "stray.py").write_text("stray = 1\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_bad_skill_blocks_before_launch(
+    wt: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: bool
+) -> None:
+    runner, spec = SessionClaudeRunner(), _spec(None, wt)
+    if swap:
+        fired = replace_during_read(monkeypatch, tmp_path)
+    else:
+        directory = wt / ".claude/skills" / SKILL
+        put_skill(directory, "local")
+        (directory / POSTING).unlink()
+    skipped = _session(wt, runner, budget=0)
+    assert {f.reason for f in skipped.failures} == {"budget_exhausted"}
+    result = _session(wt, runner, spec=spec)
+    assert not result.documents
+    assert not runner.argvs
+    assert not spec.posts.ids
+    assert not spec.posts.failures
+    assert not (wt / ROLE_PROMPT_DIR).exists()
+    assert not spec.ticket_errors
+    assert not spec.process_failures
+    assert {f.reason for f in result.failures} == {"codex_review_unparseable"}
+    detail = result.failures[0].detail
+    assert "session never started" in detail
+    if swap:
+        assert fired == ["."]
+        assert "installed" in detail
+        assert "changed during loading" in detail
+        _session(wt, runner)
+        assert runner.stdins[0].count("NEW") == 2
+    else:
+        assert "worktree" in detail
+        assert POSTING in detail
+        review = _review(wt, runner, spec)
+        assert not runner.argvs
+        assert not review.backend_down
+        assert review.verdict is None
+        assert review.result.blocker
+        assert POSTING in review.result.blocker.details
 
 
 class TestTheCall:

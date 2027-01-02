@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+import cw
+
 # The installable roots under ``cw/data`` and ``~/.claude``; also the order in
 # which ``cw skills install`` installs them.
 ASSET_ROOTS: Final = ("scripts", "agents", "skills", "commands")
@@ -63,6 +65,15 @@ class SkillsBundle:
 def packaged_data_dir() -> Path:
     """Return the installed package's ``cw/data`` directory."""
     return Path(str(importlib.resources.files("cw").joinpath("data")))
+
+
+def checkout_root() -> Path | None:
+    """Return the source checkout owning this cw package, if editable."""
+    package_dir = Path(cw.__file__).resolve().parent
+    root = package_dir.parent.parent
+    if package_dir != root / "src" / "cw" or not (root / "pyproject.toml").is_file():
+        return None
+    return root
 
 
 def is_project_scoped(path: Path) -> bool:

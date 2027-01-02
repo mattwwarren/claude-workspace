@@ -30,7 +30,11 @@ from cw.claude_review._roles import (
 )
 from cw.claude_review._runner import build_claude_review_argv
 from cw.codex_review._audit_events import _no_token_usage
-from cw.codex_review._const import _CATEGORY_TO_REASON, CODEX_BUDGET_EXHAUSTED
+from cw.codex_review._const import (
+    _CATEGORY_TO_REASON,
+    CODEX_BUDGET_EXHAUSTED,
+    CODEX_REVIEW_UNPARSEABLE,
+)
 from cw.codex_review._roles import (
     _parse_codex_output,
     _role_budget,
@@ -53,6 +57,7 @@ from cw.codex_review._session_round import (
 from cw.models.bindings import Harness
 from cw.models.enums import Stage
 from cw.read_only_guard import CLAUDE_SESSION_REVIEW_ROLE, ReadOnlyTurnRefusedError
+from cw.stage_skill import ReviewSkill, StageSkillError, load_review_skill
 from cw.ticket_snapshot import ingest_pending
 
 if TYPE_CHECKING:
@@ -82,10 +87,12 @@ def _nothing_ran(turn: _Turn, reason: str, detail: str) -> ClaudeRolesOutcome:
     return ClaudeRolesOutcome([], failures, {}, [], None)
 
 
-def _prompt(turn: _Turn, reviewer_label: str) -> str:
+def _prompt(turn: _Turn, reviewer_label: str, skill: ReviewSkill) -> str:
     """Write the role files and render the session's prompt over them."""
     client, ticket_id = turn.spec.client, turn.spec.task.ticket_id
     return render_session_prompt(
+        skill=skill,
+        posted=turn.spec.posts.ids if client.review.engine is not None else (),
         ticket_id=ticket_id,
         client_name=client.name,
         reviewed_sha=turn.prepared.reviewed_sha,
@@ -220,8 +227,12 @@ def run_claude_session(
             session_round.task.ticket_id,
         )
         return _nothing_ran(turn, CODEX_BUDGET_EXHAUSTED, "")
+    try:
+        skill = load_review_skill(worktree)
+    except StageSkillError as exc:
+        return _nothing_ran(turn, CODEX_REVIEW_UNPARSEABLE, str(exc))
     # Written before the guard looks, so cw's own files are not the reviewer's.
-    prompt = _prompt(turn, reviewer_label)
+    prompt = _prompt(turn, reviewer_label, skill)
     guard = owner.guard(worktree, CLAUDE_SESSION_REVIEW_ROLE)
     try:
         guard.before()
