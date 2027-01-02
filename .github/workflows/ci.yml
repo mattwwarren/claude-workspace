@@ -303,9 +303,33 @@ jobs:
       - name: Smoke test - cw skills install and doctor skills check
         run: |
           smoke_home="$(mktemp -d)"
-          cd "$(mktemp -d)"
+          wheel_python="$(uv tool dir)/claude-workspace/bin/python"
+          mkdir "$smoke_home/other project"
+          cd "$smoke_home/other project"
           unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+          check_review_skill() {
+            HOME="$smoke_home" "$wheel_python" -I - "$1" <<'PY'
+          import sys
+          from pathlib import Path
+          from cw.skills_bundle import packaged_data_dir
+          from cw.stage_skill import load_review_skill
+          from cw.codex_review._session_prompt import render_session_prompt
+          skill = load_review_skill(Path.cwd())
+          package = packaged_data_dir()
+          root = package if sys.argv[1] == "wheel" else Path.home() / ".claude"
+          relative = Path("skills/cw-stage-review")
+          assert skill.entry_path == (root / relative / "SKILL.md").resolve()
+          assert skill.entry.encode() == (package / relative / "SKILL.md").read_bytes()
+          assert skill.posting.encode() == (package / relative / "references/posting.md").read_bytes()
+          text = render_session_prompt(skill=skill, ticket_id="1", client_name="test",
+              reviewed_sha="abc", role_files={"Reviewer": "role.md"}, github=True,
+              bindings_block="bindings", shard=1, shard_count=1, reviewer_label="Codex")
+          assert "## Codex reviewer findings" in text and text.endswith("bindings")
+          PY
+          }
+          check_review_skill wheel
           HOME="$smoke_home" cw skills install
+          check_review_skill installed
           test -f "$smoke_home/.claude/commands/auto-dev.md"
           test -f "$smoke_home/.claude/skills/cw-orchestration/SKILL.md"
           test -x "$smoke_home/.claude/scripts/prep_pr_state.py"

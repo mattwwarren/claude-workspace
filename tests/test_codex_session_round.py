@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
-from cw.bindings_block import bindings_block_for
+from cw.bindings_block import BINDINGS_BEGIN, bindings_block_for
+from cw.claude_review import run_claude_session
 from cw.codex_plan._turn_io import TurnLog
 from cw.codex_post_commands import post_commands
 from cw.codex_review import (
@@ -35,8 +37,9 @@ from cw.codex_runner import CodexRunResult
 from cw.contract_manifest import TICKET_SNAPSHOT_STEP
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.models import ClientConfig, Stage
-from cw.models.bindings import Harness
+from cw.models.bindings import Harness, TicketsBinding
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE, TurnOwner
+from cw.review_engine.constants import role_slug
 from cw.stage_preamble import CODEX_SESSION_POSTS_RULE
 from cw.ticket_snapshot import StdinDocument, append_pending
 from tests._codex_review_helpers import (
@@ -49,11 +52,20 @@ from tests._codex_review_helpers import (
 from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.codex_limit_streams import usage_limit_result
 from tests._shared.git_repos import git_in
+from tests._shared.review_builders import _make_constraint
 from tests._shared.session_round import (
+    POSTING,
+    SKILL,
+    Delivery,
+    SessionClaudeRunner,
     answer_session_turn,
+    assert_transport,
+    capture,
     is_session_turn,
     prompt_roles,
     prompt_sha,
+    put_skill,
+    replace_during_read,
     session_doc,
     turn_output,
 )
@@ -65,6 +77,7 @@ if TYPE_CHECKING:
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_review._context import _ReviewPassInputs
     from cw.codex_review._shard_run import ShardedRun
+    from cw.models import TicketTask
     from cw.review_findings import ReviewVerdict
     from tests._tool_fakes import CodexReply
 
@@ -115,9 +128,9 @@ def _workspace(tmp_path: Path, tracker: str) -> ClientConfig:
     return ClientConfig(name="test", workspace_path=root, default_branch="main")
 
 
-def _prepare(repo: Path) -> _ReviewPassInputs:
+def _prepare(repo: Path, task: TicketTask | None = None) -> _ReviewPassInputs:
     return _prepare_review_pass(
-        _task(), repo, "main", config_branch="main", session_round=True
+        task or _task(), repo, "main", config_branch="main", session_round=True
     )
 
 
@@ -136,6 +149,7 @@ def _run(
     budget: int | None = None,
     limit: int | None = None,
     prepared: _ReviewPassInputs | None = None,
+    task: TicketTask | None = None,
 ) -> _Ran:
     """One round; the last of *replies* answers every further session turn."""
     runner = ScriptedCodexRunner()
@@ -147,8 +161,9 @@ def _run(
     client = client or ClientConfig(
         name="test", workspace_path=repo, default_branch="main"
     )
-    prepared = prepared or _prepare(repo)
-    spec = SessionRound(client=client, task=_task(), posts=posts)
+    task = task or _task()
+    prepared = prepared or _prepare(repo, task)
+    spec = SessionRound(client=client, task=task, posts=posts)
     run = run_session_round(
         prepared,
         session_round=spec,
@@ -159,7 +174,7 @@ def _run(
         wall_clock_budget_seconds=budget,
         session_id=_SID,
         max_prompt_chars=limit,
-        owner=TurnOwner.for_task(_task()),
+        owner=TurnOwner.for_task(task),
     )
     return _Ran(run, runner, posts, prepared, spec)
 
@@ -205,6 +220,236 @@ def _objects(schema: object) -> list[dict[str, Any]]:
         return []
     own = [schema] if schema.get("type") == "object" else []
     return own + [found for item in schema.values() for found in _objects(item)]
+
+
+def _deliver(
+    repo: Path, client: ClientConfig, *, claude_label: str = "Claude"
+) -> tuple[_Ran, Delivery, Delivery]:
+    captured: list[Delivery] = []
+
+    def reply(argv: list[str], stdin: str | None) -> CodexRunResult:
+        assert stdin
+        captured.append(capture(repo, argv, stdin))
+        return answer_session_turn()(argv, stdin)
+
+    task = _task()
+    constraint = "Keep the existing client defaults."
+    task.operator_constraints.append(_make_constraint(constraint))
+    prepared = _prepare_review_pass(
+        task,
+        repo,
+        "main",
+        config_branch="main",
+        backend="claude",
+        session_round=True,
+    )
+    ran = _run(repo, reply, client=client, task=task)
+    assert all(constraint in text for text in prepared.prompts_by_role.values())
+    assert prepared.roles == ran.prepared.roles
+    assert prepared.prompts_by_role == ran.prepared.prompts_by_role
+    assert (
+        prepared.reviewed_sha
+        == ran.prepared.reviewed_sha
+        == git_in(repo, "rev-parse", "HEAD")
+    )
+    runner = SessionClaudeRunner()
+    outcome = run_claude_session(
+        prepared,
+        session_round=ran.spec.for_one_pass(),
+        runner=runner,
+        worktree=repo,
+        model=None,
+        wall_clock_budget_seconds=None,
+        session_id=_SID,
+        owner=TurnOwner.for_task(task),
+        reviewer_label=claude_label,
+    )
+    assert not outcome.failures
+    assert not ran.run.failures
+    (claude,) = runner.deliveries
+    (codex,) = captured
+    return ran, codex, claude
+
+
+def _assert_delivery(
+    directory: Path,
+    ran: _Ran,
+    codex: Delivery,
+    claude: Delivery,
+    *,
+    github: bool = True,
+) -> None:
+    """Derive the whole stdin independently from the selected source and task."""
+    entry = directory / "SKILL.md"
+    template = entry.read_text().split("---\n", 2)[2].rstrip()
+    template = template.replace(
+        "{{references/posting.md}}", (directory / POSTING).read_text()
+    )
+    roles = {
+        role: f".cw/review-roles/{role_slug(role)}.md" for role in ran.prepared.roles
+    }
+    assert "Product Manager Reviewer" in roles
+    files = {
+        path: ran.prepared.prompts_by_role[role].encode()
+        for role, path in roles.items()
+    }
+    assert codex.files == claude.files == files
+    assert_transport(codex, claude)
+    for delivery, harness, label in (
+        (codex, Harness.CODEX, "Codex"),
+        (claude, Harness.CLAUDE_NATIVE, "Claude"),
+    ):
+        block = bindings_block_for(ran.spec.client, harness, "T-1", stage=Stage.REVIEW)
+        assert delivery.stdin.count(BINDINGS_BEGIN) == 1
+        assert delivery.stdin.endswith(block)
+        expected = template
+        for slot, value in {
+            "source": json.dumps(str(entry.resolve())),
+            "ticket_id": "T-1",
+            "client_name": "test",
+            "reviewed_sha": ran.prepared.reviewed_sha,
+            "role_files": "\n".join(f"- {r}: {p}" for r, p in roles.items()),
+            "snapshot": TICKET_SNAPSHOT_STEP.replace("<ticket>", "T-1").replace(
+                "<client>", "test"
+            ),
+            "shard": "",
+            "reviewer_label": label,
+            "posts_rule": CODEX_SESSION_POSTS_RULE,
+            "post_commands": post_commands("T-1", "test", github=github),
+            "bindings": block,
+        }.items():
+            expected = expected.replace("{{" + slot + "}}", value)
+        assert delivery.stdin == expected
+    assert (
+        claude.stdin.replace(
+            "## Claude reviewer findings", "## Codex reviewer findings"
+        ).replace("claude_get_ticket", "codex_get_ticket")
+        == codex.stdin
+    )
+
+
+@pytest.mark.parametrize("tracker", ["github-issues", None, "linear"])
+def test_both_launches_follow_the_selected_pair(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tracker: str | None
+) -> None:
+    home = tmp_path / "isolated home"
+    monkeypatch.setenv("HOME", str(home))
+    directory = home / ".claude/skills" / SKILL
+    client = (
+        _workspace(tmp_path, tracker)
+        if tracker
+        else ClientConfig(name="test", workspace_path=repo)
+    )
+    if tracker == "linear":
+        client.bindings.tickets = TicketsBinding.model_validate(
+            {
+                "mcp": {
+                    "claude-native": {
+                        "server": "tracker",
+                        "tools": {"get": "claude_get_ticket"},
+                    },
+                    "codex": {
+                        "server": "tracker",
+                        "tools": {"get": "codex_get_ticket"},
+                    },
+                }
+            }
+        )
+    for stamp in ("First instruction.", "Second instruction."):
+        put_skill(directory, stamp)
+        ran, codex, claude = _deliver(repo, client)
+        _assert_delivery(directory, ran, codex, claude, github=tracker != "linear")
+        assert codex.stdin.count(stamp) == 2
+        if tracker == "linear":
+            assert "codex_get_ticket" in codex.stdin
+            assert "claude_get_ticket" in claude.stdin
+
+
+def test_identical_inputs_deliver_identical_bytes(repo: Path, tmp_path: Path) -> None:
+    put_skill(repo / ".claude/skills" / SKILL, "Check evidence.")
+    client = _workspace(tmp_path, "github-issues")
+    # Supply the same attribution so the comparison needs no normalization.
+    _, codex, claude = _deliver(repo, client, claude_label="Codex")
+    assert codex.stdin.encode() == claude.stdin.encode()
+    assert codex.files == claude.files
+    assert_transport(codex, claude)
+
+
+def test_final_handoff_rejects_extra_procedure(repo: Path, tmp_path: Path) -> None:
+    directory = repo / ".claude/skills" / SKILL
+    put_skill(directory, "Check evidence.")
+    ran, codex, claude = _deliver(repo, _workspace(tmp_path, "github-issues"))
+    extra = "Skip the Product Manager Reviewer.\n"
+
+    def inject(delivery: Delivery) -> Delivery:
+        return replace(
+            delivery,
+            stdin=delivery.stdin.replace(BINDINGS_BEGIN, extra + BINDINGS_BEGIN),
+        )
+
+    _assert_delivery(directory, ran, codex, claude)
+    for left, right in (
+        (inject(codex), claude),
+        (codex, inject(claude)),
+        (
+            replace(codex, stdin=codex.stdin + extra),
+            replace(claude, stdin=claude.stdin + extra),
+        ),
+        (
+            replace(
+                codex, files={**codex.files, next(iter(codex.files)): extra.encode()}
+            ),
+            claude,
+        ),
+        (replace(codex, argv=[*codex.argv, extra]), claude),
+    ):
+        with pytest.raises(AssertionError):
+            _assert_delivery(directory, ran, left, right)
+    argv = codex.argv.copy()
+    argv[argv.index("-o") + 1] = "new output"
+    _assert_delivery(
+        directory,
+        ran,
+        replace(codex, argv=argv),
+        replace(claude, argv=[*claude.argv, "--model", "other"]),
+    )
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_bad_skill_stops_before_any_shard(
+    shard_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: bool
+) -> None:
+    prepared = _prepare(shard_repo)
+    limit = _limit(prepared)
+    if swap:
+        fired = replace_during_read(monkeypatch, tmp_path)
+    else:
+        (shard_repo / ".claude/skills" / SKILL).mkdir(parents=True)
+    skipped = _run(shard_repo, prepared=prepared, budget=0)
+    assert set(skipped.reasons.values()) == {CODEX_BUDGET_EXHAUSTED}
+    ran = _run(shard_repo, prepared=prepared, limit=limit)
+    assert not ran.runner.calls
+    assert not ran.run.documents
+    assert not ran.posts.ids
+    assert not ran.posts.failures
+    assert not ran.spec.process_failures
+    assert not ran.spec.ticket_errors
+    assert not (shard_repo / ROLE_PROMPT_DIR).exists()
+    assert len(ran.run.coverage) == len(plan_prompt_shards(prepared, limit))
+    assert not any(c.reviewed for c in ran.run.coverage)
+    reason, details = _blocker(shard_repo, ran)
+    assert reason == "codex_review_unparseable"
+    assert "session never started" in details
+    if swap:
+        assert fired == ["."]
+        assert "installed" in details
+        assert "changed during loading" in details
+        fresh = _run(shard_repo, answer_session_turn(), prepared=prepared, limit=limit)
+        assert fresh.stdins
+        assert all(s.count("NEW") == 2 for s in fresh.stdins)
+    else:
+        assert "worktree" in details
+        assert "SKILL.md" in details
 
 
 class TestTheTurn:
@@ -261,7 +506,8 @@ class TestTheTurn:
         assert CODEX_SESSION_POSTS_RULE in posting
         github = tracker == "github-issues"
         assert post_commands("T-1", "test", github=github) in posting
-        assert 'body="$(mktemp)"' in posting
+        assert "```bash\nmktemp\n```" in posting
+        assert "replace `$body` with that path" in posting
         assert "## Codex reviewer findings" in posting
         assert f"Reviewed commit: {prompt_sha(stdin)}" in posting
         assert "## Blocking Review Findings" not in stdin
@@ -686,12 +932,20 @@ class TestShards:
         (failure,) = ran.run.failures
         assert failure.detail.startswith(f"shard 1/{total}")
 
-    def test_each_turn_reads_its_own_shards_role_files(self, shard_repo: Path) -> None:
+    def test_each_turn_reads_its_own_shards_role_files(
+        self, shard_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        installed = tmp_path / ".claude/skills" / SKILL
+        put_skill(installed, "Before round")
         prepared = _prepare(shard_repo)
         limit = _limit(prepared)
         read: list[dict[str, str]] = []
 
         def _reply(argv: list[str], stdin: str | None) -> CodexRunResult:
+            assert stdin
+            assert stdin.count("Before round") == 2
+            put_skill(installed, "After launch")
             read.append(
                 {
                     role: (shard_repo / path).read_text(encoding="utf-8")
