@@ -102,9 +102,9 @@ def test_workflow_exceptions(tmp_path: Path) -> None:
     with pytest.raises(AssertionError, match=re.escape(key[2])):
         compare(expected, swapped)
 
-    removed = next(k for k in sites if k[2].endswith("::_reviewers_step"))
+    removed = next(k for k in sites if k[2].endswith("::render_session_prompt"))
     del actual[removed]
-    with pytest.raises(AssertionError, match="_reviewers_step"):
+    with pytest.raises(AssertionError, match="render_session_prompt"):
         compare(expected, actual)
     for group in groups:
         group["sites"].pop(removed[2], None)
@@ -128,8 +128,8 @@ def _check_module_changes(
     for path, old, new, symbol in [
         (
             "src/cw/codex_review/_session_prompt.py",
-            "_reviewers_step(role_files),",
-            '_reviewers_step(role_files), "Add another reviewer.",',
+            "bindings=bindings_block,",
+            'bindings=bindings_block + "Add another reviewer.",',
             "render_session_prompt",
         ),
         (
@@ -140,8 +140,8 @@ def _check_module_changes(
         ),
         (
             "src/cw/codex_review/_session_prompt.py",
-            "_reviewers_step(role_files),",
-            "_reviewers_step(role_files), _reviewers_step(role_files),",
+            "posts_rule=CODEX_SESSION_POSTS_RULE,",
+            "posts_rule=CODEX_SESSION_POSTS_RULE + CODEX_SESSION_POSTS_RULE,",
             "render_session_prompt",
         ),
         (
