@@ -11,19 +11,22 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
+from unittest.mock import patch
 
 import pytest
 
 from cw.codex_review._roles import _role_message_detail
-from cw.codex_runner import _AUDIT_ARGV_FLAGS, CodexRunResult
+from cw.codex_runner import _AUDIT_ARGV_FLAGS, CodexRunResult, RealCodexRunner
 from cw.codex_usage import UsageAccumulator
 from cw.config import state_dir
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.models.review_engine_summary import REVIEW_ENGINE_SUMMARY_SCHEMA_VERSION
 from cw.models.usage import UsageStage
+from cw.posted_comments import claimed_ids
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.review_engine.constants import (
     ENGINE_ARGS_PREFIX,
@@ -127,7 +130,7 @@ class TestOneTurnRound:
     def test_private_evidence(
         self, skill_repo: EngineRepo, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from cw.codex_runner import RealCodexRunner, engine_tmpdir
+        from cw.codex_runner import engine_tmpdir
 
         monkeypatch.setenv("TMPDIR", str(skill_repo.worktree))
 
@@ -521,6 +524,45 @@ def test_failure_precedence_and_claims(skill_repo: EngineRepo, mutate: bool) -> 
         blocked_details(result, reason=READ_ONLY_ROLE_WROTE, retry=False)
     else:
         assert blocked_details(result, retry=False) == "engine_turn_failed: codex_error"
+
+
+@pytest.mark.parametrize("mutate", [False, True])
+def test_timeout_reads_completed_report_before_cleanup(
+    skill_repo: EngineRepo, mutate: bool
+) -> None:
+    def timeout(argv: list[str], stdin: str | None) -> CodexRunResult:
+        summary = StubEngine(skill_repo).run(ROUND_ID, mutate=mutate)
+        report = engine_report(
+            skill_repo,
+            summary,
+            posted_comment_ids=[" IC_first ", "", "IC_first"],
+            post_failure_reason=" part two failed ",
+        )
+        Path(argv[argv.index("-o") + 1]).write_text(report)
+        with patch("cw.codex_runner.subprocess.Popen") as spawn:
+            spawn.return_value.communicate.side_effect = subprocess.TimeoutExpired(
+                argv, 1
+            )
+            result = RealCodexRunner().run(skill_repo.worktree, argv, 1, stdin=stdin)
+        assert result.timed_out
+        assert result.output_file_content is None
+        return result
+
+    runner = _runner(timeout)
+    inputs = inputs_for(skill_repo, runner)
+    outcome = run_pass(skill_repo, runner, inputs=inputs)
+    assert outcome.verdict is None
+    if mutate:
+        blocked_details(outcome, reason=READ_ONLY_ROLE_WROTE, retry=False)
+    else:
+        assert (
+            blocked_details(outcome, retry=True) == "engine_turn_failed: codex_timeout"
+        )
+    assert not Path(_argv(runner)[-1]).exists()
+    assert inputs.session_round is not None
+    assert inputs.session_round.posts.ids == ["IC_first"]
+    assert inputs.session_round.posts.failures == ["part two failed"]
+    assert claimed_ids(inputs.task) == {"IC_first"}
 
 
 class TestOneTurnFailures:

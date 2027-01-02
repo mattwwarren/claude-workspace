@@ -70,7 +70,7 @@ from cw.codex_review import (
     render_verdict_comment,
 )
 from cw.codex_review._engine_start import engine_round_spec
-from cw.codex_review._session_prompt import confirmation_posts
+from cw.codex_review._session_prompt import confirmation_session
 from cw.codex_review_persist import (
     _persist_review_verdict,
     _persist_structured_review_verdict,
@@ -139,10 +139,8 @@ _log = logging.getLogger(__name__)
 # the next process start.
 _CODEX_BACKGROUND_JOIN_TIMEOUT_SECONDS: float = 10.0
 
-# Still-running review threads, newest last. Entries are appended before
-# ``Thread.start()`` and removed by the thread itself on completion (success or
-# exception), so this only ever holds genuinely in-flight work rather than
-# accumulating over the process lifetime.
+# Review threads are appended before Thread.start(), newest last.
+# Each removes itself in finally, even if the review raises.
 _outstanding: list[threading.Thread] = []
 _outstanding_lock = threading.Lock()
 
@@ -344,9 +342,11 @@ class _ConfirmLoop:
         )
         if recorder is not None:
             self.tokens.extend(recorder.tokens)
-        session = active_session(self.session_round, self.engine)
         # The snapshot subprocess can't see the engine's unpublished claims.
-        with confirmation_posts(session.posts.ids if session and self.engine else ()):
+        with confirmation_session(
+            active_session(self.session_round, self.engine),
+            engine_configured=self.engine is not None,
+        ) as session:
             return apply_clean_confirm(
                 task=self.task,
                 worktree=self.worktree,

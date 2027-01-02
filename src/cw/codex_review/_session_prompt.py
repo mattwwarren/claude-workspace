@@ -24,19 +24,25 @@ from cw.stage_preamble import CODEX_SESSION_POSTS_RULE
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
+    from cw.codex_review._session_round import SessionRound
+
 ROLE_PROMPT_DIR: Final = Path(".cw") / "review-roles"
 FINDINGS_PATH: Final = Path(".cw") / "review-findings.json"
-_CONFIRM_POSTS: ContextVar[tuple[str, ...]] = ContextVar("confirm_posts", default=())
+_CONFIRM_SESSION: ContextVar[SessionRound | None] = ContextVar(
+    "confirm_session", default=None
+)
 
 
 @contextmanager
-def confirmation_posts(ids: Sequence[str]) -> Iterator[None]:
-    """Expose unpublished IDs only during this run's synchronous confirmation."""
-    token = _CONFIRM_POSTS.set(tuple(ids))
+def confirmation_session(
+    session: SessionRound | None, *, engine_configured: bool
+) -> Iterator[SessionRound | None]:
+    """Render confirmation from the same live post log that receives its answer."""
+    token = _CONFIRM_SESSION.set(session if engine_configured else None)
     try:
-        yield
+        yield session
     finally:
-        _CONFIRM_POSTS.reset(token)
+        _CONFIRM_SESSION.reset(token)
 
 
 def write_role_prompts(
@@ -59,22 +65,27 @@ def write_role_prompts(
     return paths
 
 
-def _ticket_step(
-    ticket_id: str, client_name: str, *, posted: Sequence[str] = ()
-) -> str:
+def _with_claims(text: str, posted: Sequence[str]) -> str:
+    """Pass unpublished IDs to the snapshot CLI in either shared template."""
+    if not posted:
+        return text
+    # Anchor to the CLI, independent of option order and Markdown formatting.
+    command = "cw ticket snapshot "
+    before, after = text.split(command, 1)
+    flags = shlex.join([f"--posted-id={value}" for value in dict.fromkeys(posted)])
+    return f"{before}{command}{flags} {after}"
+
+
+def _ticket_step(ticket_id: str, client_name: str, *, posted: Sequence[str]) -> str:
     snapshot = TICKET_SNAPSHOT_STEP.replace("<ticket>", ticket_id).replace(
         "<client>", client_name
     )
-    if posted:
-        # Until result publication the queue may not know this run's claims.
-        flags = shlex.join([f"--posted-id={value}" for value in posted])
-        snapshot = snapshot.replace("--json`", f"--json {flags}`")
     return (
         "## Ticket\n\n"
         "Read the ticket body and comments yourself, with exactly the read that the "
         '"Bindings" section at the end of this prompt names. '
-        f"Then {snapshot}Only what that report marks binding binds; every other "
-        "comment is context."
+        f"Then {_with_claims(snapshot, posted)}Only what that report marks binding "
+        "binds; every other comment is context."
     )
 
 
@@ -134,7 +145,7 @@ def render_engine_prompt(
             "consequence. Write the body outside the worktree."
             '\n\n```bash\nbody="$(mktemp)"\n```',
             CODEX_SESSION_POSTS_RULE,
-            post_commands(ticket_id, client_name, github=github),
+            _with_claims(post_commands(ticket_id, client_name, github=github), posted),
             "## Answer\n\nReturn one JSON object with `reviewed_sha` as given, "
             "`ticket_read_error` (null on success), `summary_sha256` copied "
             "verbatim from preview even if posting failed (null without a successful "
@@ -173,7 +184,9 @@ def _posting_step(
     github: bool,
     shard: str,
     reviewer_label: str,
+    posted: Sequence[str],
 ) -> str:
+    commands = post_commands(ticket_id, client_name, github=github)
     return (
         "## Posting\n\n"
         "When every reviewer has returned, post one comment, also when there are no "
@@ -187,7 +200,7 @@ def _posting_step(
         "Then, for each reviewer, its status and its findings: severity, file:line, "
         "summary and consequence.\n\n"
         f"{CODEX_SESSION_POSTS_RULE}\n\n"
-        f"{post_commands(ticket_id, client_name, github=github)}"
+        f"{_with_claims(commands, posted)}"
     )
 
 
@@ -209,12 +222,14 @@ def render_session_prompt(
     *reviewer_label* (``Codex``, ``Claude``) titles the findings comment.
     """
     label = f", shard {shard}/{shard_count}" if shard_count > 1 else ""
+    session = _CONFIRM_SESSION.get()
+    posted = session.posts.ids if session else ()
     return "\n\n".join(
         [
             f"You run one code review round of ticket `{ticket_id}`. Reviewer "
             "subagents review; you do not. Change no file in the worktree.",
             f"reviewed_sha: {reviewed_sha}",
-            _ticket_step(ticket_id, client_name, posted=_CONFIRM_POSTS.get()) + "\n\n"
+            _ticket_step(ticket_id, client_name, posted=posted) + "\n\n"
             "If you cannot read the ticket, spawn no reviewer and post nothing: answer "
             "with an empty `documents` list and a `ticket_read_error` that "
             "names the tool that failed and its error. Where the Bindings section "
@@ -227,6 +242,7 @@ def render_session_prompt(
                 github=github,
                 shard=label,
                 reviewer_label=reviewer_label,
+                posted=posted,
             ),
             "## Answer\n\n"
             "Answer with one JSON object of the provided schema: `reviewed_sha` "

@@ -654,31 +654,28 @@ def _check_session(
     return checked
 
 
-def _record_delivery(
+def _read_report(
     inputs: EnginePassInputs,
     session: SessionRound,
     content: str | None,
-    accepted: EngineTurnReport | None,
-) -> None:
-    """Rejected evidence can still identify comments that must never grant authority."""
-    posts = session.posts
-    if accepted is None:
-        recovered, _ = _parse_codex_output(
+) -> tuple[EngineTurnReport | None, ExecutorFailureCategory | None]:
+    """Claim reported posts before any further I/O, even for rejected evidence."""
+    report, category = _parse_codex_output(
+        content, validator=EngineTurnReport.model_validate
+    )
+    delivery: PostReportFields | None = report
+    if delivery is None:
+        delivery, _ = _parse_codex_output(
             content, validator=PostReportFields.model_validate
         )
-        if recovered is None:
-            return
-        posts.add(recovered.posted_comment_ids, recovered.post_failure_reason)
-    else:
-        posts.report(
-            accepted.posted_comment_ids,
-            accepted.post_failure_reason,
-            label="REVIEW",
-            expected=True,
+    if delivery and (delivery.posted_comment_ids or delivery.post_failure_reason):
+        session.posts.add(delivery.posted_comment_ids, delivery.post_failure_reason)
+        union_posted_comments(
+            inputs.task,
+            {"posted_comment_ids": session.posts.ids},
+            session_id=inputs.session_id,
         )
-    union_posted_comments(
-        inputs.task, {"posted_comment_ids": posts.ids}, session_id=inputs.session_id
-    )
+    return report, category
 
 
 def _run_one_turn(
@@ -723,23 +720,23 @@ def _run_one_turn(
     except ReadOnlyTurnRefusedError as exc:
         refused = _park(inputs, cycle, exc.reason, exc.details)
     finally:
+        content = runner.kept.result.output_file_content if runner.kept else None
+        report, category = _read_report(inputs, session, content)
         ingest_pending(
             inputs.worktree,
             client=session.client,
             ticket_id=inputs.task.ticket_id,
             allow_fetch=True,
         )
-    content = runner.kept.result.output_file_content if runner.kept else None
-    report, category = _parse_codex_output(
-        content, validator=EngineTurnReport.model_validate
-    )
     checked = refused or _check_session(spec, inputs, cycle, loaded, failure, report)
-    _record_delivery(
-        inputs,
-        session,
-        content,
-        report if isinstance(checked, ValidatedSummary) else None,
-    )
+    # Only accepted evidence makes silence a delivery failure.
+    if (
+        isinstance(checked, ValidatedSummary)
+        and report
+        and not report.posted_comment_ids
+        and not report.post_failure_reason
+    ):
+        session.posts.report([], None, label="REVIEW", expected=True)
     if runner.kept:
         _check_snapshot(session, launched)
         inputs.snapshots.resolve(inputs.task, "review")

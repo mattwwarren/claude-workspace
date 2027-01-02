@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import shlex
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -19,6 +21,7 @@ from unittest.mock import patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.claude_review import ClaudeRunResult
 from cw.claude_review._runner import FakeClaudeRunner, RealClaudeRunner
 from cw.codex_background import _review_and_confirm, _run_codex_review_and_complete
@@ -343,8 +346,15 @@ class TestStagedSentinel:
         assert persisted.blocker.retry_eligible is False
 
 
-def _snapshot_binds(*args: str) -> bool:
-    """Submit an eligible, unmarked hardening comment with id post-1."""
+def _snapshots(prompt: str) -> tuple[list[str], list[str]]:
+    """Use both commands as rendered. Only the newly delivered id is a placeholder."""
+    initial, after = re.findall(r"cw (ticket snapshot [^`\n]+)", prompt)
+    return shlex.split(initial), shlex.split(after)
+
+
+def _submit(args: list[str], claimed: list[str]) -> None:
+    """Only the unclaimed control may bind before publication of the run's IDs."""
+    assert not claimed_ids(load_dev_queue().tasks[0])
     body = (
         RESOLUTIONS_MARKER
         + "\n## Pre-flight Resolutions (operator)\n\n1. Do not touch the "
@@ -356,12 +366,15 @@ def _snapshot_binds(*args: str) -> bool:
             "body": "Body",
             "comments": [
                 {
-                    "id": "post-1",
+                    "id": comment_id,
                     "author": "operator",
                     "author_id": "operator",
                     "created_at": "2026-04-12T01:00:00Z",
-                    "body": body,
+                    "body": body
+                    if comment_id != "control"
+                    else body.replace("widget_registry", "control_table"),
                 }
+                for comment_id in ["control", *claimed]
             ],
         }
     )
@@ -369,24 +382,10 @@ def _snapshot_binds(*args: str) -> bool:
     assert result.exit_code == 0, result.output
     record = json.loads(result.stdout)
     assert record["row_found"]
-    (trust,) = record["trust"]["comments"]
-    binding = trust["binding"]
-    assert isinstance(binding, bool)
-    assert trust["reason"] == ("bound" if binding else "claimed")
-    return binding
-
-
-def _submit(repo: EngineRepo, *ids: str) -> None:
-    binding = _snapshot_binds(
-        "ticket",
-        "snapshot",
-        repo.ticket,
-        "-c",
-        repo.client,
-        "--json",
-        *(arg for value in ids for arg in ("--posted-id", value)),
-    )
-    assert binding == ("post-1" not in ids)
+    assert record["trust"]["comments"] == [
+        {"id": "control", "binding": True, "reason": "bound"},
+        *({"id": value, "binding": False, "reason": "claimed"} for value in claimed),
+    ]
 
 
 def _emit(repo: EngineRepo, summary: dict[str, object], index: int) -> None:
@@ -433,7 +432,7 @@ class _Skill:
             )
         )
 
-    def turn(self, _argv: list[str], stdin: str | None) -> CodexRunResult:
+    def turn(self, argv: list[str], stdin: str | None) -> CodexRunResult:
         assert stdin
         assert all(tool in stdin for tool in LINEAR_RENAMED_TOOLS.values())
         assert "--emit-only" in stdin
@@ -455,12 +454,16 @@ class _Skill:
             assert setup["acceptance_ids"] == ["ac"]
             assert "--posted-id=post-1" in stdin
         self.heads.append(head)
-        output = self.answer(repo, rid, args)
+        output = self.answer(repo, rid, args, stdin)
         if self.case == "guard":
             (repo.worktree / "src/a.py").write_text("x = 3\n")
         if self.case == "limit":
             return dataclasses.replace(usage_limit_result(), output_file_content=output)
         timeout = self.case == "timeout"
+        if timeout:
+            assert output
+            Path(argv[argv.index("-o") + 1]).write_text(output)
+            output = None  # RealCodexRunner skips the file on TimeoutExpired.
         return CodexRunResult(
             -1 if timeout else 0,
             codex_usage_stdout(input_tokens=50, output_tokens=5),
@@ -469,7 +472,9 @@ class _Skill:
             output_file_content=output,
         )
 
-    def answer(self, repo: EngineRepo, rid: str, args: list[str]) -> str | None:
+    def answer(
+        self, repo: EngineRepo, rid: str, args: list[str], prompt: str
+    ) -> str | None:
         case = self.case
         index = len(self.heads)
         if case == "read":
@@ -481,6 +486,7 @@ class _Skill:
                     "summary_sha256": None,
                 }
             )
+        initial, after = _snapshots(prompt)
         if case == "timeout":
             context = json.loads(
                 (repo.worktree / ".claude/cw-context.json").read_bytes()
@@ -493,7 +499,7 @@ class _Skill:
                 document=StdinDocument(title="Review", body="Pending submission"),
             )
         else:
-            _submit(repo, *self.ids)
+            _submit(initial, self.ids)
         blocking = index == 1 and case in ("fix", "blocking", "change-finding")
         findings = [engine_finding("MUST_FIX")] if blocking else []
         criteria = [{"id": "ac", "status": "PASS", "evidence": None}]
@@ -510,7 +516,8 @@ class _Skill:
         if ids:
             self.ids.extend(ids)
             if case != "timeout":
-                _submit(repo, *self.ids)
+                after[after.index("<id>")] = ids[0]
+                _submit(after, self.ids)
         if case in ("change-verdict", "change-finding"):
             StubEngine(repo).run(
                 rid,
@@ -546,7 +553,7 @@ class _Skill:
                 "summary_sha256": self.digests[-1],
                 "posted_comment_ids": ids,
                 "post_failure_reason": "delivery failed"
-                if case in ("failed", "partial")
+                if case in ("failed", "partial", "git", "timeout")
                 else None,
             }
         )
@@ -593,7 +600,8 @@ def _background(
                 LaneConfig(
                     name="default",
                     codex_review_per_role=per_role,
-                    codex_fix_loop_enabled=skill.case == "fix",
+                    codex_fix_loop_enabled=skill.case
+                    in ("fix", "change-verdict", "change-finding"),
                 )
             ],
         }
@@ -607,7 +615,7 @@ def _background(
     )
     assert task.snapshot_digest is None
     if skill.case == "read":
-        _submit(repo)
+        _submit(["ticket", "snapshot", repo.ticket, "-c", repo.client, "--json"], [])
     session = next(s for s in load_state().sessions if s.id == sid)
     usage = UsageAccumulator(sid, repo.ticket, {})
     _run_codex_review_and_complete(
@@ -626,7 +634,9 @@ def _background(
     result = AutoDevResult.model_validate(persisted.last_result)
     assert claimed_ids(task) == set(result.posted_comment_ids).intersection(skill.ids)
     events = [e.type for e in read_events()]
-    assert events.count(OrchestratorEventType.SESSION_COMPLETED) == 1
+    assert events.count(OrchestratorEventType.SESSION_COMPLETED) == (
+        0 if skill.case == "git" else 1
+    )
     assert OrchestratorEventType.TICKET_SNAPSHOT_RECORDED in events
     assert OrchestratorEventType.REVIEW_VERDICT_COMMENT_SKIPPED not in events
     assert not any(e.value.startswith("outbox.") for e in events)
@@ -709,7 +719,13 @@ def test_untrusted_round_never_reaches_confirmation(
     skill_repo: EngineRepo, case: str
 ) -> None:
     skill = _Skill(skill_repo, case)
-    result = _background(skill, confirm=True)
+    with (
+        patch("cw.codex_review._engine_round._synthesize") as synthesize,
+        patch("cw.codex_fix_loop._driver._run_fix_and_commit") as fix,
+    ):
+        result = _background(skill, confirm=True)
+    synthesize.assert_not_called()
+    fix.assert_not_called()
     assert result.blocker is not None
     assert result.posted_comment_ids == (
         [] if case in ("read", "missing", "malformed") else ["post-1"]
@@ -744,9 +760,28 @@ def test_failed_turn_preserves_delivery(
     assert result.posted_comment_ids == ["post-1"]
     if case == "timeout":
         assert "codex_timeout" in result.blocker.details
+        assert result.post_failure_reason == "delivery failed"
         snapshot = read_for_stage(_task(skill_repo), "review")
         assert snapshot is not None
         assert snapshot.body == "Pending submission"
+
+
+@pytest.mark.parametrize("error", [OSError(), subprocess.CalledProcessError(1, "git")])
+def test_git_error_after_delivery(skill_repo: EngineRepo, error: Exception) -> None:
+    with (
+        patch(
+            "cw.codex_review._engine_round.engine_precheck", side_effect=error
+        ) as git,
+        patch("cw.codex_review._engine_round._synthesize") as synthesize,
+    ):
+        result = _background(_Skill(skill_repo, "git"), confirm=True)
+    git.assert_called_once_with(skill_repo.worktree, skill_repo.head)
+    synthesize.assert_not_called()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == UNEXPECTED_ERROR
+    assert result.posted_comment_ids == ["post-1"]
+    assert result.post_failure_reason == "delivery failed"
 
 
 @pytest.mark.parametrize(
@@ -761,15 +796,13 @@ def test_failed_turn_preserves_delivery(
 def test_session_confirmation(
     skill_repo: EngineRepo, case: str, ids: list[str]
 ) -> None:
-    binding: list[bool] = []
-
     def read_ticket(_worktree: Path) -> None:
         # The result hasn't been published. Only the live read's command can
         # tell the snapshot helper that the unmarked resolution is ours.
-        assert not claimed_ids(load_dev_queue().tasks[0])
-        ticket = confirm.stdins[0].split("## Reviewers", 1)[0]
-        command = ticket.split("`cw ", 1)[1].split("`", 1)[0]
-        binding.append(_snapshot_binds(*shlex.split(command)))
+        initial, after = _snapshots(confirm.stdins[0])
+        _submit(initial, ids)
+        after[after.index("<id>")] = "IC_confirm"
+        _submit(after, [*ids, "IC_confirm"])
 
     confirm = SessionClaudeRunner(posted=("IC_confirm",), side_effect=read_ticket)
     with patch("cw.codex_background.RealClaudeRunner", lambda: confirm):
@@ -777,7 +810,6 @@ def test_session_confirmation(
     assert len(confirm.stdins) == 1
     ticket = confirm.stdins[0].split("## Reviewers", 1)[0]
     assert all(f"--posted-id={value}" in ticket for value in ids)
-    assert binding == [not ids]
     assert result.posted_comment_ids == [*ids, "IC_confirm"]
 
 

@@ -28,7 +28,7 @@ from cw.codex_review._roles import (
     _run_codex_with_audit_degrade,
 )
 from cw.codex_review._session_prompt import render_engine_prompt
-from cw.codex_runner import build_codex_exec_argv, engine_tmpdir
+from cw.codex_runner import _read_output_file, build_codex_exec_argv, engine_tmpdir
 from cw.config import state_dir
 from cw.models.bindings import Harness
 from cw.models.enums import Stage
@@ -44,8 +44,8 @@ from cw.review_engine.constants import (
 from cw.review_engine.validate import SummaryFailure
 
 if TYPE_CHECKING:
+    from cw.codex_review._role_persist import StreamKeepingRunner
     from cw.codex_review._session_round import SessionRound
-    from cw.codex_runner import CodexRunner
     from cw.read_only_guard import TurnOwner
 
 
@@ -100,7 +100,7 @@ def _private_scratch(worktree: Path) -> tempfile.TemporaryDirectory[str] | None:
 
 def run_codex_engine_turn(
     *,
-    runner: CodexRunner,
+    runner: StreamKeepingRunner,
     worktree: Path,
     session_round: SessionRound,
     reviewed_sha: str,
@@ -173,6 +173,11 @@ def run_codex_engine_turn(
             )
         finally:
             engine_tmpdir.reset(token)
+            # TimeoutExpired skips the runner's -o read. Keep any completed
+            # report before scratch cleanup, even when guard.verify refused.
+            kept = runner.kept
+            if kept and kept.result.timed_out and not kept.result.output_file_content:
+                kept.result.output_file_content = _read_output_file(kept.argv)
     if result.timed_out or result.returncode != 0:
         return _turn_failure(
             _process_failure_reason(result), _role_message_detail(result)

@@ -24,6 +24,7 @@ from cw.codex_plan._turn_io import TurnLog
 from cw.codex_review import SessionRound, _prepare_review_pass
 from cw.codex_review._engine_aggregate import run_codex_aggregator
 from cw.codex_review._engine_turn import run_codex_engine_turn
+from cw.codex_review._role_persist import StreamKeepingRunner
 from cw.codex_review._roles import run_codex_roles
 from cw.codex_review._session_round import run_session_round
 from cw.codex_runner import FakeCodexRunner
@@ -129,7 +130,7 @@ def _engine_turn(launch: _Launch) -> None:
         reviewed_sha="ab" * 20,
         round_id="round-1",
         skill="repo-review",
-        runner=launch.runner,
+        runner=StreamKeepingRunner(launch.runner),
         worktree=guard_repo(launch.tmp_path),
         skill_md=launch.tmp_path / "SKILL.md",
         args_line="args",
